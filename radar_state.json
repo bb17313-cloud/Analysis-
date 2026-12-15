@@ -1,39 +1,6 @@
 {
-  "date": "2026-12-14",
-  "last_summary_tickers": {
-    "Pre-Market": [
-      "GNLN",
-      "YMAT",
-      "YSXT",
-      "MSAI",
-      "XPON",
-      "FFAI",
-      "IZM",
-      "TWG",
-      "AKAN",
-      "NXL",
-      "ORKA",
-      "CRMD",
-      "SPWR",
-      "LEGN",
-      "PSQL",
-      "CNEY",
-      "KODK",
-      "ZCMD",
-      "EH",
-      "XLAB",
-      "IQMX",
-      "MLYS",
-      "NKLR",
-      "METC",
-      "KEP",
-      "ORIC",
-      "QXL",
-      "OSS",
-      "PBM",
-      "SPAI"
-    ]
-  },
+  "date": "2026-12-15",
+  "last_summary_tickers": {},
   "was_open": true,
-  "last_open_session": "Pre-Market"
+  "last_open_session": null
 }
