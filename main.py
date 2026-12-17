@@ -447,15 +447,16 @@ def _zones(daily, price):
         if h.iloc[i] == h.iloc[i - 3:i + 4].max():
             pivots.append(float(h.iloc[i]))
 
-    def pick(levels):
+    def pick(levels, limit=None):
         out = []
         for x in levels:
             if all(abs(x - y) > band * 2 for y in out):
                 out.append(x)
-        return [(max(x - band, 0), x + band) for x in out[:2]]
+        result = [(max(x - band, 0), x + band) for x in out]
+        return result[:limit] if limit else result
 
-    demand = pick(sorted((x for x in pivots if x < price), reverse=True))
-    supply = pick(sorted(x for x in pivots if x > price))
+    demand = pick(sorted((x for x in pivots if x < price), reverse=True), limit=2)
+    supply = pick(sorted(x for x in pivots if x > price), limit=None)
     return demand, supply, atr
 
 
@@ -626,9 +627,20 @@ def _chart(ticker, daily, demand, supply):
         ax.vlines(x, r["Low"], r["High"], color=color, linewidth=1)
         ax.vlines(x, min(r["Open"], r["Close"]), max(r["Open"], r["Close"]),
                   color=color, linewidth=4)
+
     for zones, color, label in ((demand, "#22c55e", "Demand"), (supply, "#ef4444", "Supply")):
         for i, (low, high) in enumerate(zones):
             ax.axhspan(low, high, color=color, alpha=0.18, label=label if i == 0 else None)
+            if label == "Supply":
+                mid = (low + high) / 2
+                price_txt = f"${mid:.4f}" if mid < 1 else f"${mid:.2f}"
+                ax.text(
+                    len(data) - 0.5, mid, f" {price_txt}",
+                    color="#b91c1c", fontsize=8, fontweight="bold",
+                    va="center", ha="left"
+                )
+
+    ax.set_xlim(-1, len(data) + 6)
     step = max(len(data) // 6, 1)
     ax.set_xticks(range(0, len(data), step))
     ax.set_xticklabels([d.strftime("%d %b") for d in data.index[::step]])
@@ -771,7 +783,7 @@ def send_report(ticker: str):
         sections.extend([
             "\n🧭 <b>مناطق السيولة وسلوك السعر:</b>",
             f"🟢 مناطق الطلب: <code>{fmt_z(demand)}</code>",
-            f"🔴 مناطق العرض: <code>{fmt_z(supply)}</code>",
+            f"🔴 مناطق العرض: <code>{fmt_z(supply[:2])}</code>",
             f"📌 أعلى/أدنى سنة: <code>{_fmt_p(daily['High'].max())}</code> / "
             f"<code>{_fmt_p(daily['Low'].min())}</code>",
             "🕳️ <b>فحص الفجوات السعرية (Gaps):</b>",
@@ -813,104 +825,12 @@ def send_report(ticker: str):
         sections.append("\n📰 <b>آخر الأخبار (مترجمة للعربية):</b>")
         sections.extend(news_lines or ["• لا توجد أخبار حديثة متاحة"])
 
-        # حجم التداول غير المعتاد
-        avg_vol_20 = float(daily["Volume"].tail(20).mean()) if len(daily) >= 20 else 0
-        today_vol = float(daily["Volume"].iloc[-1])
-        rel_vol = (today_vol / avg_vol_20) if avg_vol_20 > 0 else 0
-        if rel_vol >= 3:
-            vol_status = f"🔥 حجم غير معتاد جداً ({rel_vol:.1f}x المتوسط)"
-        elif rel_vol >= 1.8:
-            vol_status = f"📈 حجم مرتفع ({rel_vol:.1f}x المتوسط)"
-        elif rel_vol <= 0.5:
-            vol_status = f"📉 حجم ضعيف ({rel_vol:.1f}x المتوسط)"
-        else:
-            vol_status = f"حجم طبيعي ({rel_vol:.1f}x المتوسط)"
-
-        # سبب تحرك اليوم
-        day_chg = (price - prev) / prev * 100 if prev else 0
-        if abs(day_chg) < 1.5:
-            move_reason = "حركة محدودة اليوم، لا يوجد محفز سعري واضح من البيانات المتاحة."
-        elif day_chg > 0:
-            move_reason = f"ارتفاع اليوم بنسبة {day_chg:+.1f}%. "
-            if news_lines:
-                move_reason += "أقرب خبر مرتبط: " + re.sub(r"<[^>]+>", "", news_lines[0])[:120]
-            else:
-                move_reason += "لم يُعثر على خبر مباشر يفسر الارتفاع من المصادر المتاحة."
-        else:
-            move_reason = f"هبوط اليوم بنسبة {day_chg:+.1f}%. "
-            if news_lines:
-                move_reason += "أقرب خبر مرتبط: " + re.sub(r"<[^>]+>", "", news_lines[0])[:120]
-            else:
-                move_reason += "لم يُعثر على خبر مباشر يفسر الهبوط من المصادر المتاحة."
-
-        # التوافق الشرعي (فحص أولي بسيط حسب القطاع)
-        haram_keywords = ["bank", "insurance", "alcohol", "gambling", "casino", "tobacco", "weapon", "defense", "interest", "lending"]
-        sector_l = str(sector).lower()
-        industry_l = str(industry).lower()
-        if any(k in sector_l or k in industry_l for k in haram_keywords):
-            sharia = "⚠️ يحتاج فحص شرعي (القطاع/الصناعة قد تحتوي أنشطة غير متوافقة)"
-        else:
-            sharia = "✅ لا يوجد مؤشر أولي على نشاط محرم واضح من القطاع والصناعة (يُفضل الرجوع لهيئة شرعية)"
-
-        # مؤشر CVDD مطور (Cumulative Volume Delta + كشف انحراف بسيط)
-        try:
-            lookback = min(30, len(daily))
-            recent = daily.tail(lookback).copy()
-            deltas = []
-            cvd_vals = []
-            running = 0.0
-            for _, row in recent.iterrows():
-                # تقريب Volume Delta: الحجم موجب إذا صعدت الشمعة، سالب إذا هبطت
-                d = float(row["Volume"]) if row["Close"] >= row["Open"] else -float(row["Volume"])
-                deltas.append(d)
-                running += d
-                cvd_vals.append(running)
-
-            cvd = cvd_vals[-1]
-            cvd_str = f"{cvd/1e6:+.1f}M" if abs(cvd) >= 1e6 else f"{cvd/1e3:+.0f}K"
-
-            # اتجاه CVD خلال آخر 5 أيام مقابل أول 5 أيام من الفترة
-            if len(cvd_vals) >= 10:
-                early_cvd = cvd_vals[4]
-                late_cvd = cvd_vals[-1]
-                cvd_trend = "صاعد" if late_cvd > early_cvd else "هابط"
-            else:
-                cvd_trend = "صاعد" if cvd > 0 else "هابط"
-
-            # كشف انحراف بسيط (آخر 10 أيام)
-            div_text = ""
-            if len(recent) >= 10:
-                price_slice = recent["Close"].tail(10)
-                cvd_slice = cvd_vals[-10:]
-                price_higher_high = price_slice.iloc[-1] > price_slice.iloc[:5].max()
-                price_lower_low = price_slice.iloc[-1] < price_slice.iloc[:5].min()
-                cvd_higher_high = cvd_slice[-1] > max(cvd_slice[:5])
-                cvd_lower_low = cvd_slice[-1] < min(cvd_slice[:5])
-
-                if price_higher_high and not cvd_higher_high:
-                    div_text = " · ⚠️ انحراف سلبي (السعر أعلى بينما CVD لم يؤكد)"
-                elif price_lower_low and not cvd_lower_low:
-                    div_text = " · ✅ انحراف إيجابي (السعر أدنى بينما CVD أقوى)"
-
-            if cvd > 0:
-                cvd_note = f"إيجابي ({cvd_str}) · الاتجاه {cvd_trend}{div_text}"
-            else:
-                cvd_note = f"سلبي ({cvd_str}) · الاتجاه {cvd_trend}{div_text}"
-        except Exception:
-            cvd_note = "غير متاح"
-
-        sections.extend([
-            f"\n📊 <b>حجم التداول:</b> {vol_status}",
-            f"📌 <b>سبب تحرك اليوم:</b> {html.escape(move_reason)}",
-            f"🕌 <b>التوافق الشرعي (أولي):</b> {sharia}",
-            f"📉 <b>مؤشر CVDD:</b> {cvd_note}",
-        ])
-
         facts = re.sub(r"<[^>]+>", "", "\n".join(sections))
         reading = _ai_reading_with_search(ticker, facts)
         sections.extend([
             "\n🤖 <b>قراءة المحفزات والسيناريوهات (Google Search + AI):</b>",
             reading or "غير متاحة حالياً (الأرقام أعلاه مستخرجة مباشرة من بيانات السوق وSEC).",
+            "\n<i>⚠️ ملاحظة: بيانات دفتر الأوامر العميق (Level 2/3 & Dark Pool) تتطلب اشتراكاً مؤسسياً مدفوعاً، لذا يعتمد التقرير على بيانات السعر والحجم وSEC المعتمدة فقط.</i>",
         ])
 
         _send_long(sections)
