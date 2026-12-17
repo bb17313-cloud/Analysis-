@@ -60,8 +60,8 @@
       "TMCR",
       "AUC",
       "AIIO",
-      "RC",
       "NKLR",
+      "RC",
       "KXIN",
       "BBGI",
       "HCAC",
@@ -76,18 +76,18 @@
       "GRAN",
       "LIS",
       "FEAM",
-      "IVF",
       "ATER",
       "SPWR",
       "KYTX",
+      "STG",
       "BKKT",
       "BGIN",
       "CHPT",
-      "PLYX"
+      "IVF"
     ]
   },
   "was_open": true,
   "last_open_session": "Post-Market",
-  "tg_offset": 509034952,
+  "tg_offset": 509034963,
   "fast_alerted": {}
 }
