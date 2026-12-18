@@ -449,7 +449,7 @@ def _fmt_p(val):
     return f"${val:.4f}" if val < 1 else f"${val:.2f}"
 
 
-def _zones(df, price):
+def _zones(df, price, supply_limit: int = 2):
     if df is None or len(df) < 10:
         return [], [], price * 0.03
     h, l, c = df["High"], df["Low"], df["Close"].shift()
@@ -474,7 +474,7 @@ def _zones(df, price):
         return result[:limit] if limit else result
 
     demand = pick(sorted((x for x in pivots if x < price), reverse=True), limit=2)
-    supply = pick(sorted(x for x in pivots if x > price), limit=2)
+    supply = pick(sorted(x for x in pivots if x > price), limit=supply_limit)
     return demand, supply, atr
 
 
@@ -682,22 +682,29 @@ def _build_two_hour_df(hourly: pd.DataFrame) -> pd.DataFrame:
 
 
 def _chart(ticker: str, df: pd.DataFrame, title: str, date_fmt: str = "%d %b",
-           bars_limit: int = 126, plan: Optional[dict] = None) -> bytes:
+           bars_limit: int = 126, plan: Optional[dict] = None,
+           full_supply: bool = False) -> bytes:
     data = df.tail(bars_limit)
     price_now = float(data["Close"].iloc[-1])
-    # حساب مناطق العرض والطلب من كامل السلسلة المتاحة (df) لضمان ظهور القمم حتى خارج نافذة العرض
-    demand, supply, atr = _zones(df, price_now)
-    if plan is None:
-        plan = _build_trade_plan(df, pd.DataFrame(), price_now, demand, supply, atr)
 
-    # ضمان وجود منطقة Supply دائماً على الشارت حتى عند اختراق القمم التاريخية
-    if not supply:
+    if full_supply:
+        demand, supply, atr = _zones(df, price_now, supply_limit=4)
+        if plan is None:
+            plan = _build_trade_plan(df, pd.DataFrame(), price_now, demand, supply, atr)
+        # استكمال مناطق Supply الناقصة لليومي والأسبوعي حتى 3 مناطق واضحة
         band = (atr if atr and atr > 0 else price_now * 0.03) * 0.25
-        sup_lvl = plan.get("t1") if (plan and plan.get("t1") and plan["t1"] > price_now) else (price_now + band * 4)
-        supply = [(max(sup_lvl - band, price_now * 1.002), sup_lvl + band)]
-        if plan and plan.get("t2") and plan["t2"] > supply[0][1]:
-            sup_lvl2 = plan["t2"]
-            supply.append((sup_lvl2 - band, sup_lvl2 + band))
+        for key in ("breakout", "t1", "t2", "t3"):
+            if len(supply) >= 3:
+                break
+            lvl = plan.get(key) if plan else None
+            if lvl and lvl > price_now and all(abs(lvl - (lo + hi) / 2) > band * 2 for lo, hi in supply):
+                supply.append((max(lvl - band, price_now * 1.001), lvl + band))
+        supply.sort(key=lambda z: z[0])
+    else:
+        # شارت الساعتين كما هو بدون تعديل
+        demand, supply, atr = _zones(data, price_now)
+        if plan is None:
+            plan = _build_trade_plan(data, pd.DataFrame(), price_now, demand, supply, atr)
 
     fig, ax = plt.subplots(figsize=(10, 6), dpi=130)
     for x, (_, r) in enumerate(data.iterrows()):
@@ -1027,20 +1034,24 @@ def send_report(ticker: str):
 
         # إرسال 3 شارتات مستقلة: اليومي، الساعتين، الأسبوعي
         charts_to_send = [
-            (daily, f"{ticker} - Daily (6M)", "%d %b", 126, plan, f"📈 {ticker} · الشارت اليومي ومناطق العرض والطلب"),
+            (daily, f"{ticker} - Daily (6M)", "%d %b", 126, plan, f"📈 {ticker} · الشارت اليومي ومناطق العرض والطلب", True),
         ]
         if len(two_hour) >= 10:
             charts_to_send.append(
-                (two_hour, f"{ticker} - 2H", "%d %b %H:%M", 100, None, f"⏱️ {ticker} · شارت الساعتين (2H) ومناطق العرض والطلب")
+                (two_hour, f"{ticker} - 2H", "%d %b %H:%M", 100, None, f"⏱️ {ticker} · شارت الساعتين (2H) ومناطق العرض والطلب", False)
             )
         if len(weekly) >= 10:
             charts_to_send.append(
-                (weekly, f"{ticker} - Weekly (2Y)", "%b %y", 104, None, f"🗓️ {ticker} · الشارت الأسبوعي (Weekly) ومناطق العرض والطلب")
+                (weekly, f"{ticker} - Weekly (2Y)", "%b %y", 104, None, f"🗓️ {ticker} · الشارت الأسبوعي (Weekly) ومناطق العرض والطلب", True)
             )
 
-        for df_chart, chart_title, dt_fmt, limit_bars, custom_plan, caption_txt in charts_to_send:
+        for df_chart, chart_title, dt_fmt, limit_bars, custom_plan, caption_txt, use_full_supply in charts_to_send:
             try:
-                img_bytes = _chart(ticker, df_chart, chart_title, date_fmt=dt_fmt, bars_limit=limit_bars, plan=custom_plan)
+                img_bytes = _chart(
+                    ticker, df_chart, chart_title,
+                    date_fmt=dt_fmt, bars_limit=limit_bars,
+                    plan=custom_plan, full_supply=use_full_supply
+                )
                 net.post(
                     f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto",
                     data={"chat_id": CHAT_ID, "caption": caption_txt},
