@@ -65,7 +65,7 @@ FINVIZ_HEADERS = {
 
 EXCLUDED_SECTOR_KEYWORDS = ["bank", "insurance", "restaurant", "beverage"]
 SEC_HEADERS = {
-    "User-Agent": "StockRadarBot contact@example.com",
+    "User-Agent": "StockRadarBot/1.0 (contact@stockradar.com)",
     "Accept-Encoding": "gzip, deflate",
 }
 
@@ -94,6 +94,7 @@ yahoo.headers.update({"User-Agent": "Mozilla/5.0"})
 
 _tr_cache = {}
 _cik_cache = {}
+_sec_map = {}
 _state = None
 _last_tick = 0.0
 _busy = False
@@ -296,20 +297,38 @@ def _translate_ar(text):
 # ---------------------------------------------------------------------------
 # SEC helpers
 # ---------------------------------------------------------------------------
+def _load_sec_map() -> dict:
+    """يحمّل خريطة الرموز → CIK مرة واحدة ويحتفظ بها (مع إعادة المحاولة)."""
+    global _sec_map
+    if _sec_map:
+        return _sec_map
+    for attempt in range(3):
+        try:
+            r = requests.get("https://www.sec.gov/files/company_tickers.json",
+                             headers=SEC_HEADERS, timeout=30)
+            if r.status_code == 200:
+                data = r.json()
+                _sec_map = {
+                    str(item.get("ticker", "")).upper(): str(item.get("cik_str", "")).zfill(10)
+                    for item in data.values()
+                }
+                return _sec_map
+            print(f"⚠️ SEC tickers HTTP {r.status_code} (محاولة {attempt + 1})")
+        except Exception as e:
+            print(f"⚠️ SEC tickers: {type(e).__name__} (محاولة {attempt + 1})")
+        time.sleep(2 * (attempt + 1))
+    return _sec_map
+
+
 def get_sec_cik_only(ticker: str) -> Optional[str]:
     t = ticker.upper().replace(".", "-")
     if t in _cik_cache:
         return _cik_cache[t]
     try:
-        r = net.get("https://www.sec.gov/files/company_tickers.json", headers=SEC_HEADERS, timeout=15)
-        if r.status_code != 200:
-            return None
-        data = r.json()
-        for item in data.values():
-            if str(item.get("ticker", "")).upper() == t:
-                cik = str(item.get("cik_str", "")).zfill(10)
-                _cik_cache[t] = cik
-                return cik
+        cik = _load_sec_map().get(t)
+        if cik:
+            _cik_cache[t] = cik
+            return cik
     except Exception as e:
         print(f"⚠️ CIK lookup: {e}")
     return None
@@ -681,10 +700,11 @@ def _ai_reading_with_search(ticker, facts):
     if not (ENABLE_AI_ANALYSIS and GEMINI_API_KEY):
         return None
     prompt = (
-        f"أنت محلل أسهم أمريكية خبير. حلل السهم {ticker} باللغة العربية في 6 إلى 9 أسطر مركزة "
-        "اعتماداً على البيانات المرفقة أدناه ونتائج بحث جوجل الحية فقط. "
-        "ابحث في جوجل عن أحدث أخبار السهم، المحفزات القادمة (Forward Catalysts / Earnings / Guidance)، "
-        "وأي إصدارات أو تمويل أو إدراجات أخرى في البورصات. "
+        f"أنت محلل أسهم أمريكية خبير. حدد للسهم {ticker} باللغة العربية ما هي المحفزات (Catalysts) "
+        "الحالية والمستقبلية، في 6 إلى 9 أسطر مركزة، اعتماداً على البيانات المرفقة أدناه ونتائج بحث جوجل الحية فقط. "
+        "قسّم الإجابة إلى قسمين: «المحفزات الحالية» (أخبار، نتائج، عقود، منتجات، تغييرات تنظيمية أو إدارية مؤثرة الآن) "
+        "و«المحفزات المستقبلية» (موعد النتائج القادمة Earnings، Guidance، إطلاقات، مؤتمرات، قرارات، أحداث مجدولة مع تواريخها إن وجدت). "
+        "ابحث في جوجل عن أحدث أخبار السهم وأي إصدارات أو تمويل أو إدراجات أخرى في البورصات. "
         "لا تخترع أرقاماً سعرية من عندك والتزم بالمستويات المذكورة في البيانات. "
         "اذكر في النهاية أنها قراءة تحليلية وليست توصية استثمارية.\n\n" + facts
     )
@@ -852,7 +872,7 @@ def send_report(ticker: str):
         facts = re.sub(r"<[^>]+>", "", "\n".join(sections))
         reading = _ai_reading_with_search(ticker, facts)
         sections.extend([
-            "\n🤖 <b>قراءة المحفزات والسيناريوهات (Google Search + AI):</b>",
+            "\n🤖 <b>ماهي المحفزات الحالية أو المستقبلية Catalysts:</b>",
             reading or "غير متاحة حالياً (الأرقام أعلاه مستخرجة مباشرة من بيانات السوق وSEC).",
             "\n<i>⚠️ ملاحظة: بيانات دفتر الأوامر العميق (Level 2/3 & Dark Pool) تتطلب اشتراكاً مؤسسياً مدفوعاً، لذا يعتمد التقرير على بيانات السعر والحجم وSEC المعتمدة فقط.</i>",
         ])
