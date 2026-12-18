@@ -18,10 +18,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: us-radar
+  cancel-in-progress: false
+
 jobs:
   run-us-radar:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 350
 
     steps:
       - name: Checkout repository
@@ -43,8 +47,10 @@ jobs:
           CHAT_ID: ${{ secrets.CHAT_ID }}
           RADAR_STATE_FILE: "radar_state.json"
           RADAR_INTERVAL_SECONDS: ${{ inputs.interval_seconds || '180' }}
-          RADAR_MAX_RUN_SECONDS: "3300"
+          RADAR_MAX_RUN_SECONDS: "20400"
           CHAN_INTERVALS: ${{ inputs.chan_intervals || '5m,15m,1h,1d' }}
+          ENABLE_AI_ANALYSIS: "1"
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python main.py
 
       - name: Persist radar state
