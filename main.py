@@ -685,9 +685,19 @@ def _chart(ticker: str, df: pd.DataFrame, title: str, date_fmt: str = "%d %b",
            bars_limit: int = 126, plan: Optional[dict] = None) -> bytes:
     data = df.tail(bars_limit)
     price_now = float(data["Close"].iloc[-1])
-    demand, supply, atr = _zones(data, price_now)
+    # حساب مناطق العرض والطلب من كامل السلسلة المتاحة (df) لضمان ظهور القمم حتى خارج نافذة العرض
+    demand, supply, atr = _zones(df, price_now)
     if plan is None:
-        plan = _build_trade_plan(data, pd.DataFrame(), price_now, demand, supply, atr)
+        plan = _build_trade_plan(df, pd.DataFrame(), price_now, demand, supply, atr)
+
+    # ضمان وجود منطقة Supply دائماً على الشارت حتى عند اختراق القمم التاريخية
+    if not supply:
+        band = (atr if atr and atr > 0 else price_now * 0.03) * 0.25
+        sup_lvl = plan.get("t1") if (plan and plan.get("t1") and plan["t1"] > price_now) else (price_now + band * 4)
+        supply = [(max(sup_lvl - band, price_now * 1.002), sup_lvl + band)]
+        if plan and plan.get("t2") and plan["t2"] > supply[0][1]:
+            sup_lvl2 = plan["t2"]
+            supply.append((sup_lvl2 - band, sup_lvl2 + band))
 
     fig, ax = plt.subplots(figsize=(10, 6), dpi=130)
     for x, (_, r) in enumerate(data.iterrows()):
