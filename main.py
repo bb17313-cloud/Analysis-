@@ -494,7 +494,7 @@ def _calc_breakout_measured_targets(df: pd.DataFrame, price: float) -> Optional[
     if df is None or len(df) < 15:
         return None
 
-    hist = df.iloc[:-1]
+    hist = df.iloc[:-2]
     h = hist["High"]
     l = hist["Low"]
 
@@ -531,12 +531,9 @@ def _calc_breakout_measured_targets(df: pd.DataFrame, price: float) -> Optional[
 
     depth_main = neckline - main_low
 
-    # القاع الفرعي (الكتف الأيمن) بعد القاع الرئيسي وقبل شمعة الاختراق
+    # القاع الفرعي (الكتف الأيمن) بعد القاع الرئيسي وقبل شموع الاختراق
     right_side = pattern_df.iloc[main_low_rel_idx:]
-    if len(right_side) > 3:
-        right_trim = right_side.iloc[:-1]
-    else:
-        right_trim = right_side
+    right_trim = right_side.iloc[:-2] if len(right_side) > 4 else right_side
 
     sub_low = main_low
     if len(right_trim) >= 4:
@@ -566,7 +563,6 @@ def _calc_breakout_measured_targets(df: pd.DataFrame, price: float) -> Optional[
     t_ext = neckline + depth_main * 2.0
 
     targets = [t1, t2, t3, t4, t_ext]
-    # التأكد أن جميع الأهداف أعلى من السعر الحالي
     if targets[0] <= price:
         shift = (price - targets[0]) + (depth_main * 0.15)
         targets = [x + shift for x in targets]
@@ -795,26 +791,26 @@ def _chart(ticker: str, df: pd.DataFrame, title: str, date_fmt: str = "%d %b",
     price_now = float(data["Close"].iloc[-1])
 
     if full_supply:
-        # الطلب والـ ATR كما كانا، أما العرض فنحدده من كل الشموع الظاهرة على الشارت
         demand, _, atr = _zones(df, price_now)
         _, supply, _ = _zones(data, price_now, supply_limit=None)
         if plan is None:
-            plan = _build_trade_plan(df, pd.DataFrame(), price_now, demand, supply, atr)
+            plan = _build_trade_plan(data, pd.DataFrame(), price_now, demand, supply, atr)
         supply.sort(key=lambda z: z[0])
     else:
-        # شارت الساعتين كما هو بدون تعديل
         demand, supply, atr = _zones(data, price_now)
         if plan is None:
             plan = _build_trade_plan(data, pd.DataFrame(), price_now, demand, supply, atr)
 
-    # في حال اخترق السعر جميع القمم الظاهرة (لا توجد منطقة عرض أعلى السعر)
-    # نرسم أهداف القياس الهندسي للاختراق (Measured Move) كأهداف/مقاومات علوية
+    # عند عدم وجود مناطق عرض تاريخية سابقة (اختراق قمة)، نرسم أهداف القياس الهندسي دائماً
     projected_targets = []
     if not supply:
-        recent_peak = float(data["High"].tail(3).max())
-        if recent_peak > price_now * 1.002:
-            band = (atr if (atr and atr > 0) else price_now * 0.03) * 0.25
-            supply = [(recent_peak - band, recent_peak + band)]
+        measured_chart = _calc_breakout_measured_targets(data, price_now)
+        if measured_chart:
+            projected_targets = [
+                (measured_chart[0], "T1"),
+                (measured_chart[1], "T2"),
+                (measured_chart[2], "T3"),
+            ]
         elif plan:
             projected_targets = [
                 (plan.get("t1"), "T1"),
