@@ -706,6 +706,21 @@ def _chart(ticker: str, df: pd.DataFrame, title: str, date_fmt: str = "%d %b",
         if plan is None:
             plan = _build_trade_plan(data, pd.DataFrame(), price_now, demand, supply, atr)
 
+    # في حال اخترق السعر جميع القمم الظاهرة (لا توجد منطقة عرض أعلى السعر)
+    # نستخدم أعلى قمة في آخر 3 شموع إن وجدت أو مستويات الأهداف من الخطة كبديل للعرض
+    projected_targets = []
+    if not supply:
+        recent_peak = float(data["High"].tail(3).max())
+        if recent_peak > price_now * 1.002:
+            band = (atr if (atr and atr > 0) else price_now * 0.03) * 0.25
+            supply = [(recent_peak - band, recent_peak + band)]
+        elif plan:
+            projected_targets = [
+                (plan.get("t1"), "T1"),
+                (plan.get("t2"), "T2"),
+                (plan.get("t3"), "T3"),
+            ]
+
     fig, ax = plt.subplots(figsize=(10, 6), dpi=130)
     for x, (_, r) in enumerate(data.iterrows()):
         color = "#22c55e" if r["Close"] >= r["Open"] else "#ef4444"
@@ -722,6 +737,21 @@ def _chart(ticker: str, df: pd.DataFrame, title: str, date_fmt: str = "%d %b",
                 ax.text(
                     len(data) - 0.5, mid, f" {price_txt}",
                     color="#b91c1c", fontsize=8, fontweight="bold",
+                    va="center", ha="left"
+                )
+
+    # رسم مستويات العرض/الأهداف المتوقعة إذا اخترق السهم قمته التاريخية
+    if projected_targets:
+        for idx, (t_val, t_tag) in enumerate(projected_targets):
+            if t_val is not None:
+                ax.axhline(
+                    t_val, color="#ef4444", linestyle=":", linewidth=1.2, alpha=0.85,
+                    label="Supply / Target" if idx == 0 else None
+                )
+                t_txt = f"${t_val:.4f}" if t_val < 1 else f"${t_val:.2f}"
+                ax.text(
+                    len(data) - 0.5, t_val, f" {t_txt} ({t_tag})",
+                    color="#b91c1c", fontsize=7.5, fontweight="bold",
                     va="center", ha="left"
                 )
 
@@ -749,7 +779,7 @@ def _chart(ticker: str, df: pd.DataFrame, title: str, date_fmt: str = "%d %b",
     ax.set_xticks(range(0, len(data), step))
     ax.set_xticklabels([d.strftime(date_fmt) for d in data.index[::step]])
     ax.set_title(title)
-    if demand or supply or plan:
+    if demand or supply or projected_targets or plan:
         ax.legend(loc="upper left")
     buffer = io.BytesIO()
     fig.savefig(buffer, format="png", bbox_inches="tight")
