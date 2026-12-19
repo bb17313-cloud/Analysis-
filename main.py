@@ -37,7 +37,7 @@ SA_TZ = pytz.timezone("Asia/Riyadh")
 BOT_TOKEN = (os.getenv("BOT_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
 CHAT_ID = (os.getenv("CHAT_ID") or os.getenv("TELEGRAM_CHAT_ID") or "").strip()
 STATE_FILE = os.getenv("RADAR_STATE_FILE", "radar_state.json")
-INTERVAL_SECONDS = int(os.getenv("RADAR_INTERVAL_SECONDS", "180"))
+INTERVAL_SECONDS = int(os.getenv("RADAR_INTERVAL_SECONDS", "1800"))
 MAX_RUN_SECONDS = int(os.getenv("RADAR_MAX_RUN_SECONDS", "3300"))
 TOP_LIST_LIMIT = int(os.getenv("RADAR_TOP_LIMIT", "40"))
 
@@ -205,6 +205,8 @@ def load_state() -> dict:
         "last_open_session": None,
         "tg_offset": 0,
         "fast_alerted": {},
+        "last_scan_ts": 0.0,
+        "last_scan_session": None,
     }
     if not os.path.exists(STATE_FILE):
         _state = default_state
@@ -215,6 +217,8 @@ def load_state() -> dict:
         if data.get("date") != today_ny:
             default_state["was_open"] = bool(data.get("was_open", False))
             default_state["tg_offset"] = data.get("tg_offset", 0)
+            default_state["last_scan_ts"] = data.get("last_scan_ts", 0.0)
+            default_state["last_scan_session"] = data.get("last_scan_session")
             _state = default_state
             return _state
         raw_summary = data.get("last_summary_tickers", {})
@@ -226,6 +230,8 @@ def load_state() -> dict:
             "last_open_session": data.get("last_open_session"),
             "tg_offset": data.get("tg_offset", 0),
             "fast_alerted": data.get("fast_alerted", {}),
+            "last_scan_ts": data.get("last_scan_ts", 0.0),
+            "last_scan_session": data.get("last_scan_session"),
         }
         return _state
     except Exception as e:
@@ -688,17 +694,11 @@ def _chart(ticker: str, df: pd.DataFrame, title: str, date_fmt: str = "%d %b",
     price_now = float(data["Close"].iloc[-1])
 
     if full_supply:
-        demand, supply, atr = _zones(df, price_now, supply_limit=4)
+        # الطلب والـ ATR كما كانا، أما العرض فنحدده من كل الشموع الظاهرة على الشارت
+        demand, _, atr = _zones(df, price_now)
+        _, supply, _ = _zones(data, price_now, supply_limit=None)
         if plan is None:
             plan = _build_trade_plan(df, pd.DataFrame(), price_now, demand, supply, atr)
-        # استكمال مناطق Supply الناقصة لليومي والأسبوعي حتى 3 مناطق واضحة
-        band = (atr if atr and atr > 0 else price_now * 0.03) * 0.25
-        for key in ("breakout", "t1", "t2", "t3"):
-            if len(supply) >= 3:
-                break
-            lvl = plan.get(key) if plan else None
-            if lvl and lvl > price_now and all(abs(lvl - (lo + hi) / 2) > band * 2 for lo, hi in supply):
-                supply.append((max(lvl - band, price_now * 1.001), lvl + band))
         supply.sort(key=lambda z: z[0])
     else:
         # شارت الساعتين كما هو بدون تعديل
@@ -1313,9 +1313,33 @@ def run_session_batch():
 
                 if session_key != last_session_key:
                     next_tick = time.time()
+                    # دفعة جديدة في نفس الجلسة: لا يُعاد الفحص قبل مرور الفاصل على آخر فحص
+                    if last_session_key is None and state.get("last_scan_session") == session_key:
+                        next_tick = max(next_tick, float(state.get("last_scan_ts") or 0.0) + INTERVAL_SECONDS)
                 last_session_key = session_key
 
+                # انتظار موعد الفحص التالي (الأوامر تعمل أثناء الانتظار)
+                wait_sec = next_tick - time.time()
+                if wait_sec > 1.0:
+                    remaining_budget = MAX_RUN_SECONDS - (time.time() - start_time)
+                    if remaining_budget <= 0:
+                        print("⏱️ إيقاف الانتظار لتجاوز الحد الزمني للدفعة الحالية.")
+                        break
+                    sleep_sec = min(wait_sec, remaining_budget)
+                    to_boundary = seconds_to_next_session_start()
+                    if to_boundary is not None:
+                        sleep_sec = min(sleep_sec, to_boundary + 0.2)
+                    sleep_sec = max(0.0, sleep_sec)
+                    print(f"💤 الفحص القادم بعد {int(sleep_sec)} ثانية (آخر فحص في نفس الجلسة)... (الأوامر تعمل)")
+                    end_sleep = time.time() + sleep_sec
+                    while time.time() < end_sleep:
+                        tick_commands()
+                        time.sleep(min(2.0, max(0.0, end_sleep - time.time())))
+                    continue
+
                 try:
+                    state["last_scan_ts"] = time.time()
+                    state["last_scan_session"] = session_key
                     signals_data = fetch_all_signals()
                     report_message = build_summary_report(session_key, session_title, signals_data, state)
                     if report_message and send_telegram_message(report_message, parse_mode="HTML"):
@@ -1335,7 +1359,7 @@ def run_session_batch():
                     wake_at = min(wake_at, now + to_boundary + 0.2)
 
                 remaining_budget = MAX_RUN_SECONDS - (time.time() - start_time)
-                if remaining_budget <= 0 or (wake_at - start_time) >= MAX_RUN_SECONDS:
+                if remaining_budget <= 0:
                     print("⏱️ إيقاف الانتظار لتجاوز الحد الزمني للدفعة الحالية.")
                     break
 
