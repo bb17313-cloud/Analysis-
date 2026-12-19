@@ -634,6 +634,59 @@ def _build_trade_plan(daily, minute, price, demand, supply, atr):
     }
 
 
+def _build_trade_plan_report(daily, minute, price, demand, supply, atr):
+    atr = atr if (atr and atr > 0) else price * 0.04
+    decimals = 4 if price < 1 else 2
+
+    if len(demand) >= 2:
+        sup_1 = round((demand[0][0] + demand[0][1]) / 2, decimals)
+        sup_strong = round((demand[1][0] + demand[1][1]) / 2, decimals)
+        demand_floor_1 = demand[0][0]
+        demand_floor_2 = demand[1][0]
+    elif len(demand) == 1:
+        sup_1 = round((demand[0][0] + demand[0][1]) / 2, decimals)
+        sup_strong = round(max(sup_1 - atr * 1.2, daily["Low"].tail(30).min()), decimals)
+        demand_floor_1 = demand[0][0]
+        demand_floor_2 = sup_strong
+    else:
+        sup_1 = round(max(price - atr * 0.8, daily["Low"].tail(10).min()), decimals)
+        sup_strong = round(max(price - atr * 1.8, daily["Low"].tail(30).min()), decimals)
+        demand_floor_1 = sup_1
+        demand_floor_2 = sup_strong
+
+    recent_high = float(daily["High"].tail(10).max())
+    if minute is not None and len(minute) > 0:
+        recent_high = max(recent_high, float(minute["High"].max()))
+    if supply:
+        breakout = round(supply[0][1], decimals)
+    else:
+        breakout = round(max(recent_high, price * 1.015), decimals)
+
+    base = max(price, breakout)
+    t1 = round(base + atr * 1.0, decimals)
+    t2 = round(base + atr * 2.0, decimals)
+    t3 = round(base + atr * 3.2, decimals)
+    t4 = round(base + atr * 4.5, decimals)
+    t_ext = round(base + atr * 6.0, decimals)
+
+    stop_1 = round(max(demand_floor_1 - atr * 0.2, price - atr * 1.1), decimals)
+    stop_2 = round(max(demand_floor_2 - atr * 0.3, stop_1 - atr * 0.8), decimals)
+    stop_3 = round(max(stop_2 - atr * 1.0, daily["Low"].tail(60).min() * 0.98), decimals)
+
+    if stop_1 >= price:
+        stop_1 = round(price * 0.95, decimals)
+    if stop_2 >= stop_1:
+        stop_2 = round(stop_1 * 0.95, decimals)
+    if stop_3 >= stop_2:
+        stop_3 = round(stop_2 * 0.94, decimals)
+
+    return {
+        "sup_1": sup_1, "sup_strong": sup_strong, "breakout": breakout,
+        "t1": t1, "t2": t2, "t3": t3, "t4": t4, "t_ext": t_ext,
+        "stop_1": stop_1, "stop_2": stop_2, "stop_3": stop_3,
+    }
+
+
 def _detect_gaps(daily, hourly):
     gaps = []
     if len(daily) >= 3:
@@ -827,10 +880,16 @@ def _chart(ticker: str, df: pd.DataFrame, title: str, date_fmt: str = "%d %b",
     price_now = float(data["Close"].iloc[-1])
 
     if full_supply:
-        demand, _, atr = _zones(df, price_now)
-        _, supply, _ = _zones(data, price_now, supply_limit=None)
+        demand, supply, atr = _zones(df, price_now, supply_limit=4)
         if plan is None:
-            plan = _build_trade_plan(data, pd.DataFrame(), price_now, demand, supply, atr)
+            plan = _build_trade_plan_report(df, None, price_now, demand, supply, atr)
+        band = (atr if atr and atr > 0 else price_now * 0.03) * 0.25
+        for key in ("breakout", "t1", "t2", "t3"):
+            if len(supply) >= 3:
+                break
+            lvl = plan.get(key) if plan else None
+            if lvl and lvl > price_now and all(abs(lvl - (lo + hi) / 2) > band * 2 for lo, hi in supply):
+                supply.append((max(lvl - band, price_now * 1.001), lvl + band))
         supply.sort(key=lambda z: z[0])
     else:
         demand, supply, atr = _zones(data, price_now)
