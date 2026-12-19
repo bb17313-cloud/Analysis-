@@ -765,6 +765,35 @@ def _news_arabic(tk, daily, ticker):
     return out, raw_items
 
 
+def calculate_session_vwap(intraday):
+    if intraday is None or intraday.empty:
+        return None, 0
+    frame = intraday.copy()
+    try:
+        index = frame.index
+        if getattr(index, "tz", None) is None:
+            frame.index = index.tz_localize("UTC")
+        frame.index = frame.index.tz_convert("America/New_York")
+        today_ny = datetime.now(NY_TZ).date()
+        frame = frame[[x.date() == today_ny for x in frame.index]]
+    except Exception:
+        return None, 0
+
+    if frame.empty or not {"High", "Low", "Close", "Volume"}.issubset(frame.columns):
+        return None, 0
+
+    highs = frame["High"].astype(float)
+    lows = frame["Low"].astype(float)
+    closes = frame["Close"].astype(float)
+    volumes = frame["Volume"].fillna(0).astype(float)
+    typical = (highs + lows + closes) / 3.0
+    total_volume = float(volumes.sum())
+    if total_volume <= 0:
+        return None, 0
+    vwap = float((typical * volumes).sum() / total_volume)
+    return round(vwap, 4), int(total_volume)
+
+
 def _build_two_hour_df(hourly: pd.DataFrame) -> pd.DataFrame:
     """تجميع شموع الساعة إلى شموع ساعتين (2H)."""
     if hourly is None or hourly.empty:
@@ -786,7 +815,14 @@ def _build_two_hour_df(hourly: pd.DataFrame) -> pd.DataFrame:
 
 def _chart(ticker: str, df: pd.DataFrame, title: str, date_fmt: str = "%d %b",
            bars_limit: int = 126, plan: Optional[dict] = None,
-           full_supply: bool = False) -> bytes:
+           full_supply: bool = False, vwap_mode: str = "none",
+           session_vwap: Optional[float] = None) -> bytes:
+    """
+    vwap_mode:
+      - "intraday": VWAP اليومي المتجدد مع كل جلسة (Daily-Reset) + Anchored VWAP من قاع الموجة (مناسب لشارت الساعتين 2H)
+      - "daily": Anchored VWAP من قاع الموجة الصاعدة + خط مستوى VWAP الجلسة اليومي الحالي (مناسب للشارت اليومي)
+      - "none": بدون VWAP (مناسب للشارت الأسبوعي)
+    """
     data = df.tail(bars_limit)
     price_now = float(data["Close"].iloc[-1])
 
@@ -824,6 +860,71 @@ def _chart(ticker: str, df: pd.DataFrame, title: str, date_fmt: str = "%d %b",
         ax.vlines(x, r["Low"], r["High"], color=color, linewidth=1)
         ax.vlines(x, min(r["Open"], r["Close"]), max(r["Open"], r["Close"]),
                   color=color, linewidth=4)
+
+    if "Volume" in data.columns and vwap_mode in ("intraday", "daily"):
+        vol = data["Volume"].fillna(0).astype(float)
+        if vol.sum() > 0:
+            tp = (data["High"] + data["Low"] + data["Close"]) / 3.0
+            x_vals = list(range(len(data)))
+
+            # 1) في شارت الساعتين (2H): رسم الـ VWAP اليومي المتجدد مع كل جلسة (مثل TradingView)
+            if vwap_mode == "intraday":
+                try:
+                    ny_dates = data.index.tz_convert("America/New_York").date
+                except Exception:
+                    ny_dates = data.index.date
+                pv = tp * vol
+                daily_pv = pv.groupby(ny_dates).cumsum()
+                daily_vol = vol.groupby(ny_dates).cumsum().replace(0, float("nan"))
+                daily_reset_vwap = daily_pv / daily_vol
+                ax.plot(
+                    x_vals, daily_reset_vwap.values, color="#0284c7",
+                    linewidth=1.6, label="Daily VWAP"
+                )
+                valid_vwap = daily_reset_vwap.dropna()
+                if len(valid_vwap):
+                    last_vwap = float(valid_vwap.iloc[-1])
+                    vwap_txt = f"${last_vwap:.4f}" if last_vwap < 1 else f"${last_vwap:.2f}"
+                    ax.text(
+                        len(data) - 0.5, last_vwap, f" {vwap_txt} (VWAP)",
+                        color="#0284c7", fontsize=7.5, fontweight="bold",
+                        va="center", ha="left"
+                    )
+
+            # 2) في الشارت اليومي (Daily): خط مستوى VWAP الجلسة اليومي الحالي (إن توفر)
+            if vwap_mode == "daily" and session_vwap is not None and session_vwap > 0:
+                ax.axhline(
+                    session_vwap, color="#0284c7", linestyle=":", linewidth=1.5,
+                    label="Daily VWAP"
+                )
+                vwap_txt = f"${session_vwap:.4f}" if session_vwap < 1 else f"${session_vwap:.2f}"
+                ax.text(
+                    len(data) - 0.5, session_vwap, f" {vwap_txt} (VWAP)",
+                    color="#0284c7", fontsize=7.5, fontweight="bold",
+                    va="center", ha="left"
+                )
+
+            # 3) Anchored VWAP من أدنى قاع واضح / بداية الموجة الصاعدة (لليومي والساعتين)
+            anchor_pos = int(data["Low"].values.argmin())
+            avwap_series = pd.Series(float("nan"), index=data.index)
+            sub_vol = vol.iloc[anchor_pos:]
+            sub_cum_vol = sub_vol.cumsum().replace(0, float("nan"))
+            avwap_sub = (tp.iloc[anchor_pos:] * sub_vol).cumsum() / sub_cum_vol
+            avwap_series.iloc[anchor_pos:] = avwap_sub.values
+            ax.plot(
+                x_vals, avwap_series.values, color="#9333ea",
+                linestyle="-.", linewidth=1.7, label="Anchored VWAP"
+            )
+            ax.scatter([anchor_pos], [float(data["Low"].iloc[anchor_pos])], color="#9333ea", s=28, zorder=5)
+            valid_avwap = avwap_sub.dropna()
+            if len(valid_avwap):
+                last_avwap = float(valid_avwap.iloc[-1])
+                avwap_txt = f"${last_avwap:.4f}" if last_avwap < 1 else f"${last_avwap:.2f}"
+                ax.text(
+                    len(data) - 0.5, last_avwap, f" {avwap_txt} (AVWAP)",
+                    color="#9333ea", fontsize=7.5, fontweight="bold",
+                    va="center", ha="left"
+                )
 
     for zones, color, label in ((demand, "#22c55e", "Demand"), (supply, "#ef4444", "Supply")):
         for i, (low, high) in enumerate(zones):
@@ -870,13 +971,35 @@ def _chart(ticker: str, df: pd.DataFrame, title: str, date_fmt: str = "%d %b",
                     va="center", ha="left"
                 )
 
-    ax.set_xlim(-1, len(data) + 12)
+    ax.set_xlim(-1, len(data) + 14)
     step = max(len(data) // 6, 1)
     ax.set_xticks(range(0, len(data), step))
     ax.set_xticklabels([d.strftime(date_fmt) for d in data.index[::step]])
     ax.set_title(title)
     if demand or supply or projected_targets or plan:
         ax.legend(loc="upper left")
+    buffer = io.BytesIO()
+    fig.savefig(buffer, format="png", bbox_inches="tight")
+    plt.close(fig)
+    return buffer.getvalue()
+
+
+def _chart_clean_15m(ticker: str, df: pd.DataFrame, title: str,
+                     date_fmt: str = "%d %b %H:%M", bars_limit: int = 120) -> bytes:
+    """شارت 15 دقيقة نظيف: شموع فقط بدون مناطق أو VWAP أو خطوط وقف."""
+    data = df.tail(bars_limit)
+    fig, ax = plt.subplots(figsize=(10, 6), dpi=130)
+    for x, (_, r) in enumerate(data.iterrows()):
+        color = "#22c55e" if r["Close"] >= r["Open"] else "#ef4444"
+        ax.vlines(x, r["Low"], r["High"], color=color, linewidth=1)
+        ax.vlines(x, min(r["Open"], r["Close"]), max(r["Open"], r["Close"]),
+                  color=color, linewidth=4)
+
+    ax.set_xlim(-1, len(data) + 1)
+    step = max(len(data) // 6, 1)
+    ax.set_xticks(range(0, len(data), step))
+    ax.set_xticklabels([d.strftime(date_fmt) for d in data.index[::step]])
+    ax.set_title(title)
     buffer = io.BytesIO()
     fig.savefig(buffer, format="png", bbox_inches="tight")
     plt.close(fig)
@@ -1027,7 +1150,12 @@ def send_report(ticker: str):
         minute = tk.history(period="1d", interval="1m", prepost=True, auto_adjust=False)
         hourly = tk.history(period="60d", interval="1h", prepost=True, auto_adjust=False)
         weekly = tk.history(period="2y", interval="1wk", auto_adjust=False).dropna(subset=["Close"])
+        m15 = tk.history(period="5d", interval="15m", prepost=True, auto_adjust=False)
+        if m15 is not None and not m15.empty:
+            m15 = m15.dropna(subset=["Open", "High", "Low", "Close"])
         two_hour = _build_two_hour_df(hourly)
+
+        session_vwap_val, _ = calculate_session_vwap(minute)
 
         close = daily["Close"]
         price = float(minute["Close"].dropna().iloc[-1]) if len(minute) else float(close.iloc[-1])
@@ -1158,25 +1286,29 @@ def send_report(ticker: str):
 
         _send_long(sections)
 
-        # إرسال 3 شارتات مستقلة: اليومي، الساعتين، الأسبوعي
+        # إرسال الشارتات المستقلة: اليومي، الساعتين، الأسبوعي
         charts_to_send = [
-            (daily, f"{ticker} - Daily (6M)", "%d %b", 126, plan, f"📈 {ticker} · الشارت اليومي ومناطق العرض والطلب", True),
+            (daily, f"{ticker} - Daily (6M)", "%d %b", 126, plan,
+             f"📈 {ticker} · الشارت اليومي ومناطق العرض والطلب و Anchored VWAP", True, "daily"),
         ]
         if len(two_hour) >= 10:
             charts_to_send.append(
-                (two_hour, f"{ticker} - 2H", "%d %b %H:%M", 100, None, f"⏱️ {ticker} · شارت الساعتين (2H) ومناطق العرض والطلب", False)
+                (two_hour, f"{ticker} - 2H", "%d %b %H:%M", 100, None,
+                 f"⏱️ {ticker} · شارت الساعتين (2H) و VWAP اليومي و Anchored VWAP", False, "intraday")
             )
         if len(weekly) >= 10:
             charts_to_send.append(
-                (weekly, f"{ticker} - Weekly (2Y)", "%b %y", 104, None, f"🗓️ {ticker} · الشارت الأسبوعي (Weekly) ومناطق العرض والطلب", True)
+                (weekly, f"{ticker} - Weekly (2Y)", "%b %y", 104, None,
+                 f"🗓️ {ticker} · الشارت الأسبوعي (Weekly) ومناطق العرض والطلب", True, "none")
             )
 
-        for df_chart, chart_title, dt_fmt, limit_bars, custom_plan, caption_txt, use_full_supply in charts_to_send:
+        for df_chart, chart_title, dt_fmt, limit_bars, custom_plan, caption_txt, use_full_supply, v_mode in charts_to_send:
             try:
                 img_bytes = _chart(
                     ticker, df_chart, chart_title,
                     date_fmt=dt_fmt, bars_limit=limit_bars,
-                    plan=custom_plan, full_supply=use_full_supply
+                    plan=custom_plan, full_supply=use_full_supply,
+                    vwap_mode=v_mode, session_vwap=session_vwap_val
                 )
                 net.post(
                     f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto",
@@ -1186,6 +1318,19 @@ def send_report(ticker: str):
                 ).raise_for_status()
             except Exception as exc:
                 print(f"⚠️ شارت {chart_title}: {type(exc).__name__}")
+
+        # شارت 15 دقيقة النظيف
+        if m15 is not None and len(m15) >= 10:
+            try:
+                img_bytes = _chart_clean_15m(ticker, m15, f"{ticker} - 15m")
+                net.post(
+                    f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto",
+                    data={"chat_id": CHAT_ID, "caption": f"🕒 {ticker} · شارت 15 دقيقة (نظيف)"},
+                    files={"photo": ("chart15m.png", img_bytes, "image/png")},
+                    timeout=30,
+                ).raise_for_status()
+            except Exception as exc:
+                print(f"⚠️ شارت 15m: {type(exc).__name__}")
 
     except Exception as exc:
         print(f"⚠️ تقرير {ticker}: {exc}")
