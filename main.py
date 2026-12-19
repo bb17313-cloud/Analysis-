@@ -1043,28 +1043,6 @@ def _chart(ticker: str, df: pd.DataFrame, title: str, date_fmt: str = "%d %b",
     return buffer.getvalue()
 
 
-def _chart_clean_15m(ticker: str, df: pd.DataFrame, title: str,
-                     date_fmt: str = "%d %b %H:%M", bars_limit: int = 120) -> bytes:
-    """شارت 15 دقيقة نظيف: شموع فقط بدون مناطق أو VWAP أو خطوط وقف."""
-    data = df.tail(bars_limit)
-    fig, ax = plt.subplots(figsize=(10, 6), dpi=130)
-    for x, (_, r) in enumerate(data.iterrows()):
-        color = "#22c55e" if r["Close"] >= r["Open"] else "#ef4444"
-        ax.vlines(x, r["Low"], r["High"], color=color, linewidth=1)
-        ax.vlines(x, min(r["Open"], r["Close"]), max(r["Open"], r["Close"]),
-                  color=color, linewidth=4)
-
-    ax.set_xlim(-1, len(data) + 1)
-    step = max(len(data) // 6, 1)
-    ax.set_xticks(range(0, len(data), step))
-    ax.set_xticklabels([d.strftime(date_fmt) for d in data.index[::step]])
-    ax.set_title(title)
-    buffer = io.BytesIO()
-    fig.savefig(buffer, format="png", bbox_inches="tight")
-    plt.close(fig)
-    return buffer.getvalue()
-
-
 def _extract_catalysts_free(tk, ticker: str, info: dict, sec_details: dict,
                             raw_news: list, recent_split: Optional[dict]) -> str:
     """استخراج المحفزات الحالية والمستقبلية تلقائياً بدون الحاجة لمفتاح API."""
@@ -1378,13 +1356,18 @@ def send_report(ticker: str):
             except Exception as exc:
                 print(f"⚠️ شارت {chart_title}: {type(exc).__name__}")
 
-        # شارت 15 دقيقة النظيف
+        # شارت 15 دقيقة
         if m15 is not None and len(m15) >= 10:
             try:
-                img_bytes = _chart_clean_15m(ticker, m15, f"{ticker} - 15m")
+                img_bytes = _chart(
+                    ticker, m15, f"{ticker} - 15m",
+                    date_fmt="%d %b %H:%M", bars_limit=120,
+                    plan=None, full_supply=False,
+                    vwap_mode="none", session_vwap=session_vwap_val
+                )
                 net.post(
                     f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto",
-                    data={"chat_id": CHAT_ID, "caption": f"🕒 {ticker} · شارت 15 دقيقة (نظيف)"},
+                    data={"chat_id": CHAT_ID, "caption": f"🕒 {ticker} · شارت 15 دقيقة ومناطق العرض والطلب والوقف"},
                     files={"photo": ("chart15m.png", img_bytes, "image/png")},
                     timeout=30,
                 ).raise_for_status()
