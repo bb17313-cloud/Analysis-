@@ -484,6 +484,96 @@ def _zones(df, price, supply_limit: int = 2):
     return demand, supply, atr
 
 
+def _calc_breakout_measured_targets(df: pd.DataFrame, price: float) -> Optional[List[float]]:
+    """
+    حساب أهداف القياس الهندسي (Measured Move) عند اختراق المقاومة/خط العنق:
+    Target = Neckline + (Neckline - Pattern Low)
+    - T1 من عمق القاع الفرعي / الكتف الأيمن
+    - T2 من عمق القاع الرئيسي للنموذج
+    """
+    if df is None or len(df) < 15:
+        return None
+
+    hist = df.iloc[:-1]
+    h = hist["High"]
+    l = hist["Low"]
+
+    # البحث عن قمم محورية سابقة تم اختراقها (خط العنق / المقاومة)
+    neck_candidates = []
+    for i in range(3, len(hist) - 2):
+        if h.iloc[i] == h.iloc[i - 3:i + 4].max() and float(h.iloc[i]) < price:
+            neck_candidates.append((i, float(h.iloc[i])))
+
+    if not neck_candidates:
+        if len(hist) >= 6:
+            peak_val = float(h.iloc[:-2].max())
+            if peak_val < price:
+                peak_idx = int(h.iloc[:-2].values.argmax())
+                neck_candidates.append((peak_idx, peak_val))
+
+    if not neck_candidates:
+        return None
+
+    # أعلى مقاومة مخترقة (خط العنق) وبدايتها
+    neckline = max(val for _, val in neck_candidates)
+    first_nk_idx = min(idx for idx, val in neck_candidates if val >= neckline * 0.96)
+
+    pattern_df = df.iloc[first_nk_idx:]
+    if len(pattern_df) < 5:
+        return None
+
+    # القاع الرئيسي للنموذج (الرأس)
+    main_low = float(pattern_df["Low"].min())
+    main_low_rel_idx = int(pattern_df["Low"].values.argmin())
+
+    if main_low >= neckline * 0.98:
+        return None
+
+    depth_main = neckline - main_low
+
+    # القاع الفرعي (الكتف الأيمن) بعد القاع الرئيسي وقبل شمعة الاختراق
+    right_side = pattern_df.iloc[main_low_rel_idx:]
+    if len(right_side) > 3:
+        right_trim = right_side.iloc[:-1]
+    else:
+        right_trim = right_side
+
+    sub_low = main_low
+    if len(right_trim) >= 4:
+        rl = right_trim["Low"]
+        sub_pivots = [
+            float(rl.iloc[j])
+            for j in range(1, len(right_trim) - 1)
+            if rl.iloc[j] == rl.iloc[max(0, j - 2):min(len(right_trim), j + 3)].min()
+            and main_low < float(rl.iloc[j]) < neckline
+        ]
+        if sub_pivots:
+            sub_low = min(sub_pivots)
+        else:
+            mid_min = float(right_trim["Low"].min())
+            if main_low < mid_min < neckline:
+                sub_low = mid_min
+
+    depth_sub = (neckline - sub_low) if sub_low > main_low else (depth_main * 0.55)
+
+    t1 = neckline + depth_sub
+    t2 = neckline + depth_main
+    if t2 <= t1:
+        t2 = neckline + depth_main * 1.25
+
+    t3 = neckline + depth_main * 1.382
+    t4 = neckline + depth_main * 1.618
+    t_ext = neckline + depth_main * 2.0
+
+    targets = [t1, t2, t3, t4, t_ext]
+    # التأكد أن جميع الأهداف أعلى من السعر الحالي
+    if targets[0] <= price:
+        shift = (price - targets[0]) + (depth_main * 0.15)
+        targets = [x + shift for x in targets]
+
+    return targets
+
+
 def _build_trade_plan(daily, minute, price, demand, supply, atr):
     atr = atr if (atr and atr > 0) else price * 0.04
     decimals = 4 if price < 1 else 2
@@ -512,12 +602,23 @@ def _build_trade_plan(daily, minute, price, demand, supply, atr):
     else:
         breakout = round(max(recent_high, price * 1.015), decimals)
 
-    base = max(price, breakout)
-    t1 = round(base + atr * 1.0, decimals)
-    t2 = round(base + atr * 2.0, decimals)
-    t3 = round(base + atr * 3.2, decimals)
-    t4 = round(base + atr * 4.5, decimals)
-    t_ext = round(base + atr * 6.0, decimals)
+    measured = None
+    if not supply:
+        measured = _calc_breakout_measured_targets(daily, price)
+
+    if measured:
+        t1 = round(measured[0], decimals)
+        t2 = round(measured[1], decimals)
+        t3 = round(measured[2], decimals)
+        t4 = round(measured[3], decimals)
+        t_ext = round(measured[4], decimals)
+    else:
+        base = max(price, breakout)
+        t1 = round(base + atr * 1.0, decimals)
+        t2 = round(base + atr * 2.0, decimals)
+        t3 = round(base + atr * 3.2, decimals)
+        t4 = round(base + atr * 4.5, decimals)
+        t_ext = round(base + atr * 6.0, decimals)
 
     stop_1 = round(max(demand_floor_1 - atr * 0.2, price - atr * 1.1), decimals)
     stop_2 = round(max(demand_floor_2 - atr * 0.3, stop_1 - atr * 0.8), decimals)
@@ -707,7 +808,7 @@ def _chart(ticker: str, df: pd.DataFrame, title: str, date_fmt: str = "%d %b",
             plan = _build_trade_plan(data, pd.DataFrame(), price_now, demand, supply, atr)
 
     # في حال اخترق السعر جميع القمم الظاهرة (لا توجد منطقة عرض أعلى السعر)
-    # نستخدم أعلى قمة في آخر 3 شموع إن وجدت أو مستويات الأهداف من الخطة كبديل للعرض
+    # نرسم أهداف القياس الهندسي للاختراق (Measured Move) كأهداف/مقاومات علوية
     projected_targets = []
     if not supply:
         recent_peak = float(data["High"].tail(3).max())
@@ -740,12 +841,11 @@ def _chart(ticker: str, df: pd.DataFrame, title: str, date_fmt: str = "%d %b",
                     va="center", ha="left"
                 )
 
-    # رسم مستويات العرض/الأهداف المتوقعة إذا اخترق السهم قمته التاريخية
     if projected_targets:
         for idx, (t_val, t_tag) in enumerate(projected_targets):
             if t_val is not None:
                 ax.axhline(
-                    t_val, color="#ef4444", linestyle=":", linewidth=1.2, alpha=0.85,
+                    t_val, color="#ef4444", linestyle="--", linewidth=1.2, alpha=0.85,
                     label="Supply / Target" if idx == 0 else None
                 )
                 t_txt = f"${t_val:.4f}" if t_val < 1 else f"${t_val:.2f}"
