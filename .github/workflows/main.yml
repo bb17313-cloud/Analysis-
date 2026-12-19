@@ -2,8 +2,8 @@ name: US Stock Finviz ChanLun Radar
 
 on:
   schedule:
-    # يعمل من الاثنين إلى الجمعة لتغطية Pre-Market وMain وPost-Market (08:00 - 01:00 UTC)
-    - cron: "0 0,8-23 * * 1-5"
+    # يعمل كل ساعة طوال الأسبوع (7/24) ليبقى البوت يرد على أوامر التقارير دائماً
+    - cron: "0 * * * *"
   workflow_dispatch:
     inputs:
       chan_intervals:
@@ -11,9 +11,9 @@ on:
         required: false
         default: "5m,15m,1h,1d"
       interval_seconds:
-        description: "فترة التحديث بالثواني داخل الجلسة (الافتراضي 180)"
+        description: "فترة التحديث بالثواني داخل الجلسة (الافتراضي 1800 = 30 دقيقة)"
         required: false
-        default: "180"
+        default: "1800"
 
 permissions:
   contents: write
@@ -46,7 +46,7 @@ jobs:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
           RADAR_STATE_FILE: "radar_state.json"
-          RADAR_INTERVAL_SECONDS: ${{ inputs.interval_seconds || '180' }}
+          RADAR_INTERVAL_SECONDS: ${{ inputs.interval_seconds || '1800' }}
           RADAR_MAX_RUN_SECONDS: "20400"
           CHAN_INTERVALS: ${{ inputs.chan_intervals || '5m,15m,1h,1d' }}
           ENABLE_AI_ANALYSIS: "1"
