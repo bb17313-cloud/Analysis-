@@ -1,10 +1,37 @@
 {
-  "date": "2026-12-20",
-  "last_summary_tickers": {},
-  "was_open": false,
-  "last_open_session": null,
-  "tg_offset": 509035021,
+  "date": "2026-12-21",
+  "last_summary_tickers": {
+    "Pre-Market": [
+      "ATPC",
+      "CSBR",
+      "AMOD",
+      "MLYS",
+      "BTQ",
+      "DNA",
+      "SKIL",
+      "WETO",
+      "TWST",
+      "PONY",
+      "XPEV",
+      "RCAT",
+      "YMAT",
+      "BRUN",
+      "BKKT",
+      "XNDU",
+      "ONDS",
+      "BNAI",
+      "AGLT",
+      "PDYN",
+      "LAES",
+      "TXG",
+      "ORCL",
+      "IREN"
+    ]
+  },
+  "was_open": true,
+  "last_open_session": "Pre-Market",
+  "tg_offset": 509035022,
   "fast_alerted": {},
-  "last_scan_ts": 0.0,
-  "last_scan_session": null
+  "last_scan_ts": 1797847201.1724443,
+  "last_scan_session": "Pre-Market"
 }
