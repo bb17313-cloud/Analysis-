@@ -84,10 +84,10 @@
       "MRDN"
     ]
   },
-  "was_open": true,
+  "was_open": false,
   "last_open_session": "Post-Market",
   "tg_offset": 509035032,
   "fast_alerted": {},
-  "last_scan_ts": 1798848000.7727797,
+  "last_scan_ts": 1798849800.773124,
   "last_scan_session": "Post-Market"
 }
